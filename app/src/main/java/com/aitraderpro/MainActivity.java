@@ -17,6 +17,7 @@ import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -39,7 +40,11 @@ public class MainActivity extends Activity {
     private static final double MAX_RISK = 0.005;
     private static final double MAX_LEVERAGE = 2.0;
     private SharedPreferences prefs;
-    private TextView balanceView, riskView, positionView, resultView, signalView, livePriceView, marketAnalysisView, historyView;
+    private TextView balanceView, riskView, positionView, resultView, signalView, livePriceView, marketAnalysisView, historyView, autoModeView;
+    private CheckBox autoPaperCheck;
+    private boolean autoPaperEnabled;
+    private long lastAutoEntryAt = 0L;
+    private String lastAutoEntryKey = "";
     private String lastNotifiedSignal = "";
     private final Handler priceHandler = new Handler(Looper.getMainLooper());
     private volatile boolean activityActive = true;
@@ -72,6 +77,9 @@ public class MainActivity extends Activity {
         target = Double.longBitsToDouble(prefs.getLong("target", Double.doubleToLongBits(0)));
         quantity = Double.longBitsToDouble(prefs.getLong("quantity", Double.doubleToLongBits(0)));
         riskAmount = Double.longBitsToDouble(prefs.getLong("risk", Double.doubleToLongBits(0)));
+        autoPaperEnabled = prefs.getBoolean("auto_paper_enabled", false);
+        lastAutoEntryAt = prefs.getLong("last_auto_entry_at", 0L);
+        lastAutoEntryKey = prefs.getString("last_auto_entry_key", "");
     }
 
     private void saveState() {
@@ -148,7 +156,22 @@ public class MainActivity extends Activity {
 
         addGap(root, 22);
         root.addView(text("PAPER TRADING — SIMULATION ONLY", 17, Color.rgb(0, 220, 160), true));
-        root.addView(text("Review the signal, then manually open a simulated position below. No MT5 order is sent.", 12, Color.LTGRAY, false));
+        root.addView(text("Automatic paper execution is optional and stays inside this simulator. It never sends MT5 orders.", 12, Color.LTGRAY, false));
+        autoPaperCheck = new CheckBox(this);
+        autoPaperCheck.setText("ENABLE AUTOMATIC PAPER TRADING");
+        autoPaperCheck.setTextColor(Color.WHITE);
+        autoPaperCheck.setButtonTintList(android.content.res.ColorStateList.valueOf(Color.rgb(0, 220, 160)));
+        autoPaperCheck.setChecked(autoPaperEnabled);
+        root.addView(autoPaperCheck);
+        autoModeView = text(autoPaperEnabled ? "AUTO PAPER MODE: ON" : "AUTO PAPER MODE: OFF", 13, Color.LTGRAY, true);
+        root.addView(autoModeView);
+        autoPaperCheck.setOnCheckedChangeListener((buttonView, checked) -> {
+            autoPaperEnabled = checked;
+            prefs.edit().putBoolean("auto_paper_enabled", checked).apply();
+            autoModeView.setText(checked ? "AUTO PAPER MODE: ON — simulated trades only" : "AUTO PAPER MODE: OFF");
+            if (checked) toast("Automatic paper trading enabled. No broker orders are sent.");
+            else toast("Automatic paper trading disabled.");
+        });
         entryInput = field("Entry price");
         stopInput = field("Stop-loss price");
         targetInput = field("Take-profit price");
@@ -187,7 +210,7 @@ public class MainActivity extends Activity {
         resetButton.setOnClickListener(v -> resetAccount());
 
         addGap(root, 16);
-        root.addView(text("Safety: demo simulation only • maximum planned risk 0.5% • simulated leverage cap 2x. Public candle and spot feeds are indicative and may differ from Exness. Analysis is an automated indicator-based strategy, not a trained AI model or financial advice. No MT5 connection or broker orders. Position size is generic units, not MT5 lots.", 12, Color.LTGRAY, false));
+        root.addView(text("Safety: paper simulation only • auto paper mode is opt-in • max planned risk 0.5% • leverage cap 2x. Stop/target checks use latest closed public M15 candles, so exits can be delayed. No MT5 connection or broker orders. Position size is generic units, not MT5 lots.", 12, Color.LTGRAY, false));
         setContentView(scroll);
         priceHandler.post(priceRefreshTask);
     }
@@ -351,6 +374,7 @@ public class MainActivity extends Activity {
                     m15FastInput.setText(price(m15e20)); m15SlowInput.setText(price(m15e50));
                     rsiInput.setText(String.format(Locale.US,"%.2f",rsi14));
                     atrInput.setText(price(atr14));
+                    evaluateAutomaticPaperExit(price);
                     marketAnalysisView.setText("DATA: M15 + H1 CLOSED CANDLES RECEIVED\n" +
                         "Latest M15 close: " + price(price) +
                         "\nH1 EMA 20 / 50: " + price(h1e20) + " / " + price(h1e50) +
@@ -399,6 +423,7 @@ public class MainActivity extends Activity {
         }
         signalReady = true;
         notifyNewSignal(bullish ? "BUY" : "SELL", signalEntry);
+        maybeOpenAutomaticPaperTrade();
         signalView.setText("SIGNAL: " + (bullish ? "BUY / LONG" : "SELL / SHORT") +
             "\nEntry reference: " + price(signalEntry) +
             "\nStop-loss: " + price(signalStop) +
@@ -467,6 +492,40 @@ public class MainActivity extends Activity {
         refreshScreen();
     }
 
+
+
+    private void maybeOpenAutomaticPaperTrade() {
+        if (!autoPaperEnabled || !signalReady || hasPosition) return;
+        long now = System.currentTimeMillis();
+        if (now - lastAutoEntryAt < 15L * 60L * 1000L) return;
+        String key = (signalIsLong ? "BUY:" : "SELL:") + String.format(Locale.US, "%.2f", signalEntry);
+        if (key.equals(lastAutoEntryKey)) return;
+        entryInput.setText(price(signalEntry));
+        stopInput.setText(price(signalStop));
+        targetInput.setText(price(signalTarget));
+        openPosition(signalIsLong);
+        if (hasPosition) {
+            lastAutoEntryAt = now;
+            lastAutoEntryKey = key;
+            prefs.edit().putLong("last_auto_entry_at", now).putString("last_auto_entry_key", key).apply();
+            resultView.setText("AUTO PAPER TRADE OPENED — " + (signalIsLong ? "LONG" : "SHORT") +
+                ". Planned risk " + money(quantity * Math.abs(entry - stop)) +
+                ". Simulation only; no MT5 order was sent.");
+        }
+    }
+
+    private void evaluateAutomaticPaperExit(double latestClosedPrice) {
+        if (!autoPaperEnabled || !hasPosition || !valid(latestClosedPrice)) return;
+        boolean stopHit = isLong ? latestClosedPrice <= stop : latestClosedPrice >= stop;
+        boolean targetHit = isLong ? latestClosedPrice >= target : latestClosedPrice <= target;
+        if (!stopHit && !targetHit) return;
+        double simulatedExit = stopHit ? stop : target;
+        exitInput.setText(price(simulatedExit));
+        closePosition();
+        resultView.setText((stopHit ? "AUTO PAPER STOP-LOSS HIT" : "AUTO PAPER TAKE-PROFIT HIT") +
+            ". Simulated close at " + price(simulatedExit) +
+            ". Fees, spread and slippage are not included; no MT5 order was sent.");
+    }
 
     private void requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= 33 &&
