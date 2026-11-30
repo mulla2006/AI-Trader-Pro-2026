@@ -1,6 +1,14 @@
 package com.aitraderpro;
 
 import android.app.Activity;
+import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.os.Bundle;
@@ -31,7 +39,8 @@ public class MainActivity extends Activity {
     private static final double MAX_RISK = 0.005;
     private static final double MAX_LEVERAGE = 2.0;
     private SharedPreferences prefs;
-    private TextView balanceView, riskView, positionView, resultView, signalView, livePriceView, marketAnalysisView;
+    private TextView balanceView, riskView, positionView, resultView, signalView, livePriceView, marketAnalysisView, historyView;
+    private String lastNotifiedSignal = "";
     private final Handler priceHandler = new Handler(Looper.getMainLooper());
     private volatile boolean activityActive = true;
     private static final long PRICE_REFRESH_MS = 60000L;
@@ -50,6 +59,8 @@ public class MainActivity extends Activity {
         loadState();
         buildScreen();
         refreshScreen();
+        lastNotifiedSignal = prefs.getString("last_notified_signal", "");
+        requestNotificationPermission();
     }
 
     private void loadState() {
@@ -158,6 +169,10 @@ public class MainActivity extends Activity {
         addGap(root, 18);
         positionView = text("", 15, Color.WHITE, false);
         root.addView(positionView);
+        addGap(root, 18);
+        root.addView(text("TRADE HISTORY & PERFORMANCE", 17, Color.rgb(0, 220, 160), true));
+        historyView = text("", 13, Color.WHITE, false);
+        root.addView(historyView);
         exitInput = field("Exit price to close position");
         root.addView(exitInput);
         Button closeButton = button("CLOSE PAPER POSITION");
@@ -383,6 +398,7 @@ public class MainActivity extends Activity {
             return;
         }
         signalReady = true;
+        notifyNewSignal(bullish ? "BUY" : "SELL", signalEntry);
         signalView.setText("SIGNAL: " + (bullish ? "BUY / LONG" : "SELL / SHORT") +
             "\nEntry reference: " + price(signalEntry) +
             "\nStop-loss: " + price(signalStop) +
@@ -412,9 +428,16 @@ public class MainActivity extends Activity {
             return;
         }
         double distance = Math.abs(e - s);
+        if (!valid(balance) || !valid(distance) || !valid(e)) { toast("Balance, entry and stop distance must be positive."); return; }
         riskAmount = balance * MAX_RISK;
-        quantity = Math.min(riskAmount / distance, (balance * MAX_LEVERAGE) / e);
-        if (!valid(quantity)) { toast("Position size could not be calculated."); return; }
+        double riskLimitedSize = riskAmount / distance;
+        double leverageLimitedSize = (balance * MAX_LEVERAGE) / e;
+        quantity = Math.min(riskLimitedSize, leverageLimitedSize);
+        double plannedRisk = quantity * distance;
+        double notional = quantity * e;
+        if (!valid(quantity) || !valid(plannedRisk) || plannedRisk > riskAmount + 0.000001 || notional > balance * MAX_LEVERAGE + 0.000001) {
+            toast("Safety check blocked this trade: risk or leverage cap exceeded."); return;
+        }
         entry = e; stop = s; target = t; isLong = longSide; hasPosition = true;
         saveState();
         resultView.setText("Paper position opened. Estimated stop risk: " + money(quantity * distance) +
@@ -428,6 +451,7 @@ public class MainActivity extends Activity {
         if (!valid(exit)) { toast("Enter a valid positive exit price."); return; }
         double pnl = (isLong ? exit - entry : entry - exit) * quantity;
         balance += pnl;
+        recordClosedTrade(exit, pnl);
         hasPosition = false;
         saveState();
         resultView.setText("Position closed. Simulated P/L: " + (pnl >= 0 ? "+" : "") + money(pnl) +
@@ -443,8 +467,97 @@ public class MainActivity extends Activity {
         refreshScreen();
     }
 
+
+    private void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1001);
+        }
+    }
+
+    private void notifyNewSignal(String side, double entryPrice) {
+        String key = side + ":" + String.format(Locale.US, "%.2f", entryPrice);
+        if (key.equals(lastNotifiedSignal)) return;
+        lastNotifiedSignal = key;
+        prefs.edit().putString("last_notified_signal", key).apply();
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return;
+        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (manager == null) return;
+        String channelId = "signals";
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel channel = new NotificationChannel(channelId, "XAUUSD signal alerts", NotificationManager.IMPORTANCE_DEFAULT);
+            channel.setDescription("Demo-only BUY and SELL signal alerts. No orders are placed.");
+            manager.createNotificationChannel(channel);
+        }
+        Intent intent = new Intent(this, MainActivity.class);
+        PendingIntent pending = PendingIntent.getActivity(this, 0, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0));
+        Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+            ? new Notification.Builder(this, channelId) : new Notification.Builder(this);
+        Notification notification = builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("AI Trader Pro — " + side + " signal")
+            .setContentText("XAUUSD reference entry: " + price(entryPrice) + ". Review; no trade was placed.")
+            .setContentIntent(pending).setAutoCancel(true).build();
+        manager.notify(2001, notification);
+    }
+
+    private void recordClosedTrade(double exitPrice, double pnl) {
+        try {
+            JSONArray old = new JSONArray(prefs.getString("trade_history", "[]"));
+            JSONArray updated = new JSONArray();
+            int first = Math.max(0, old.length() - 49);
+            for (int i = first; i < old.length(); i++) updated.put(old.getJSONObject(i));
+            JSONObject trade = new JSONObject();
+            trade.put("side", isLong ? "LONG" : "SHORT");
+            trade.put("entry", entry);
+            trade.put("exit", exitPrice);
+            trade.put("stop", stop);
+            trade.put("target", target);
+            trade.put("size", quantity);
+            trade.put("pnl", pnl);
+            trade.put("closedAt", System.currentTimeMillis());
+            updated.put(trade);
+            prefs.edit().putString("trade_history", updated.toString()).apply();
+        } catch (Exception ex) {
+            toast("Trade closed, but history could not be saved.");
+        }
+    }
+
+    private void refreshHistory() {
+        if (historyView == null) return;
+        try {
+            JSONArray history = new JSONArray(prefs.getString("trade_history", "[]"));
+            int wins = 0, losses = 0;
+            double net = 0;
+            StringBuilder recent = new StringBuilder();
+            for (int i = 0; i < history.length(); i++) {
+                JSONObject trade = history.getJSONObject(i);
+                double pnl = trade.optDouble("pnl", 0);
+                net += pnl;
+                if (pnl > 0) wins++; else if (pnl < 0) losses++;
+            }
+            recent.append("Closed trades: ").append(history.length())
+                .append("  •  Wins: ").append(wins).append("  •  Losses: ").append(losses)
+                .append("\nNet simulated P/L: ").append(money(net));
+            int shown = 0;
+            for (int i = history.length() - 1; i >= 0 && shown < 5; i--, shown++) {
+                JSONObject trade = history.getJSONObject(i);
+                recent.append("\n").append(trade.optString("side", "TRADE"))
+                    .append("  ").append(price(trade.optDouble("entry", 0)))
+                    .append(" → ").append(price(trade.optDouble("exit", 0)))
+                    .append("  P/L ").append(money(trade.optDouble("pnl", 0)));
+            }
+            if (history.length() == 0) recent.append("\nNo closed paper trades yet.");
+            historyView.setText(recent.toString());
+        } catch (Exception ex) {
+            historyView.setText("Trade history unavailable.");
+        }
+    }
+
     private void refreshScreen() {
         balanceView.setText("DEMO BALANCE: " + money(balance));
+        if (historyView != null) refreshHistory();
         riskView.setText("Risk cap: 0.5% (" + money(balance * MAX_RISK) + ")  •  Leverage cap: 2x");
         if (hasPosition) {
             positionView.setText("OPEN " + (isLong ? "LONG" : "SHORT") +
