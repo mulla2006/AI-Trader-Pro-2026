@@ -407,7 +407,19 @@ public class MainActivity extends Activity {
         boolean bearish = h1Fast < h1Slow && m15Fast < m15Slow && rsi >= 30 && rsi <= 50 && price < m15Fast;
         signalReady = false;
         if (!bullish && !bearish) {
-            signalView.setText("SIGNAL: WAIT\nH1 and M15 trend/RSI conditions do not align. Do not force a trade.");
+            StringBuilder why = new StringBuilder("SIGNAL: WAIT\n");
+            why.append("BUY checks:\n");
+            if (!(h1Fast > h1Slow)) why.append("- H1 EMA20 is not above EMA50\n");
+            if (!(m15Fast > m15Slow)) why.append("- M15 EMA20 is not above EMA50\n");
+            if (!(rsi >= 50 && rsi <= 70)) why.append("- RSI ").append(String.format(Locale.US, "%.2f", rsi)).append(" is outside BUY range 50–70\n");
+            if (!(price > m15Fast)) why.append("- Price is not above M15 EMA20\n");
+            why.append("SELL checks:\n");
+            if (!(h1Fast < h1Slow)) why.append("- H1 EMA20 is not below EMA50\n");
+            if (!(m15Fast < m15Slow)) why.append("- M15 EMA20 is not below EMA50\n");
+            if (!(rsi >= 30 && rsi <= 50)) why.append("- RSI ").append(String.format(Locale.US, "%.2f", rsi)).append(" is outside SELL range 30–50\n");
+            if (!(price < m15Fast)) why.append("- Price is not below M15 EMA20\n");
+            why.append("Do not force a trade. Conditions are checked again on refresh.");
+            signalView.setText(why.toString());
             return;
         }
         signalIsLong = bullish;
