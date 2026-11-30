@@ -41,6 +41,7 @@ public class MainActivity extends Activity {
     private static final double MAX_LEVERAGE = 2.0;
     private SharedPreferences prefs;
     private TextView balanceView, riskView, positionView, resultView, signalView, livePriceView, marketAnalysisView, historyView, autoModeView;
+    private TextView conditionDashboardView;
     private CheckBox autoPaperCheck;
     private boolean autoPaperEnabled;
     private long lastAutoEntryAt = 0L;
@@ -149,6 +150,8 @@ public class MainActivity extends Activity {
         root.addView(analyzeButton);
         signalView = text("Waiting for automatic M15/H1 candle analysis.", 14, Color.WHITE, false);
         root.addView(signalView);
+        conditionDashboardView = text("CONDITION DASHBOARD\\nWaiting for market analysis.", 13, Color.WHITE, false);
+        root.addView(conditionDashboardView);
         Button loadSignalButton = button("LOAD SIGNAL INTO PAPER TRADE");
         root.addView(loadSignalButton);
         analyzeButton.setOnClickListener(v -> analyzeSignal());
@@ -405,6 +408,14 @@ public class MainActivity extends Activity {
         }
         boolean bullish = h1Fast > h1Slow && m15Fast > m15Slow && rsi >= 50 && rsi <= 70 && price > m15Fast;
         boolean bearish = h1Fast < h1Slow && m15Fast < m15Slow && rsi >= 30 && rsi <= 50 && price < m15Fast;
+        String h1Status = h1Fast > h1Slow ? "BULLISH (EMA20 > EMA50)" : h1Fast < h1Slow ? "BEARISH (EMA20 < EMA50)" : "NEUTRAL (EMAs equal)";
+        String m15Status = m15Fast > m15Slow ? "BULLISH (EMA20 > EMA50)" : m15Fast < m15Slow ? "BEARISH (EMA20 < EMA50)" : "NEUTRAL (EMAs equal)";
+        String rsiStatus = rsi >= 50 && rsi <= 70 ? "BUY RANGE" : rsi >= 30 && rsi <= 50 ? "SELL RANGE" : "OUTSIDE BUY/SELL RANGES";
+        String priceStatus = price > m15Fast ? "ABOVE M15 EMA20" : price < m15Fast ? "BELOW M15 EMA20" : "AT M15 EMA20";
+        conditionDashboardView.setText("CONDITION DASHBOARD\\nH1 trend: " + h1Status +
+            "\\nM15 trend: " + m15Status +
+            "\\nM15 RSI: " + String.format(Locale.US, "%.2f", rsi) + " — " + rsiStatus +
+            "\\nPrice vs M15 EMA20: " + priceStatus);
         signalReady = false;
         if (!bullish && !bearish) {
             StringBuilder why = new StringBuilder("SIGNAL: WAIT\n");
