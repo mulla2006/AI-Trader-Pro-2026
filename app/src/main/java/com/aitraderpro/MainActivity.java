@@ -430,6 +430,8 @@ public class MainActivity extends Activity {
             if (!(rsi >= 30 && rsi <= 50)) why.append("- RSI ").append(String.format(Locale.US, "%.2f", rsi)).append(" is outside SELL range 30–50\n");
             if (!(price < m15Fast)) why.append("- Price is not below M15 EMA20\n");
             why.append("Do not force a trade. Conditions are checked again on refresh.");
+            lastNotifiedSignal = "WAIT";
+            prefs.edit().putString("last_notified_signal", "WAIT").apply();
             signalView.setText(why.toString());
             return;
         }
@@ -558,10 +560,10 @@ public class MainActivity extends Activity {
     }
 
     private void notifyNewSignal(String side, double entryPrice) {
-        String key = side + ":" + String.format(Locale.US, "%.2f", entryPrice);
-        if (key.equals(lastNotifiedSignal)) return;
-        lastNotifiedSignal = key;
-        prefs.edit().putString("last_notified_signal", key).apply();
+        // Track the signal side, not the changing entry price, to avoid repeated alerts.
+        if (side.equals(lastNotifiedSignal)) return;
+        lastNotifiedSignal = side;
+        prefs.edit().putString("last_notified_signal", side).apply();
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return;
         NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
